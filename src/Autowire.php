@@ -29,7 +29,7 @@ final class Autowire
      * @param class-string $class
      * @throws ContainerException|ReflectionException
      */
-    public function load(string $class): object|string|null
+    public function load(string $class): object
     {
         return $this->autowire(class: $class);
     }
@@ -40,7 +40,7 @@ final class Autowire
      * @param class-string $class
      * @throws ContainerException|ReflectionException
      */
-    private function autowire(string $class): object|string|null
+    private function autowire(string $class): object
     {
         $reflector = new ReflectionClass($class);
 
@@ -58,7 +58,7 @@ final class Autowire
         // Resolve dependencies
         $dependencies = $this->resolveDependencies($constructor->getParameters());
 
-        return $reflector->newInstanceArgs($dependencies);
+        return $reflector->newInstance(...$dependencies);
     }
 
     /**
