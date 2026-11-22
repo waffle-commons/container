@@ -6,6 +6,7 @@ namespace Waffle\Commons\Container;
 
 use Closure;
 use IgorPhp\IgorBundle\Attribute\WorkerSafe;
+use Throwable;
 use Waffle\Commons\Container\Compliance\ComplianceScanner;
 use Waffle\Commons\Container\Exception\ContainerException;
 use Waffle\Commons\Container\Exception\NotFoundException;
@@ -206,15 +207,30 @@ final class Container implements ContainerInterface
     /**
      * Clean all stateful services
      * This method is called by the Kernel at the end of each worker loop
+     *
+     * Each service is reset in isolation: a throwing `reset()` never skips the services after it (they would keep
+     * their request state on a resident worker). The first failure is rethrown once every service has been reset.
+     *
+     * @throws Throwable The first exception a service's `reset()` threw.
      */
     public function reset(): void
     {
+        $failure = null;
+
         foreach ($this->instances as $_ => $service) {
             if (!$service instanceof ResettableInterface) {
                 continue;
             }
 
-            $service->reset();
+            try {
+                $service->reset();
+            } catch (Throwable $exception) {
+                $failure ??= $exception;
+            }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
         }
     }
 }
