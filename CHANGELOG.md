@@ -17,6 +17,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - `Container::reset()` carries `#[\Override]`, and a reflection test holds every container class to it (M-kernel-01).
 - `Container::CORE_SERVICES` is a typed `array` constant (M-kernel-02).
 - `Autowire::load()` returns `object`, the only thing autowiring builds (M-kernel-04, Autowire part).
+- Autowiring passes constructor arguments by name and leaves defaulted parameters to PHP, so no `mixed` value travels through it; a non-object entry for a class-typed parameter now throws `ContainerException` instead of a `TypeError` (M-kernel-03, container part).
 
 ### Changed
 - CI: TruffleHog v3.100.0 (pinned with its `version:` input), igor-php 0.11.0 (pinned for every step of the igor job), Composer 2.11.2 and the Codecov CLI v11.3.2, each a fixed release.

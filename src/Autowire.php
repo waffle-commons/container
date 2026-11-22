@@ -62,8 +62,12 @@ final class Autowire
     }
 
     /**
+     * Builds the constructor arguments, keyed by parameter name. A parameter the container cannot fill but that
+     * has a default is left out, so PHP applies its default; only objects (or `null` for a nullable class type)
+     * are ever passed.
+     *
      * @param ReflectionParameter[] $parameters
-     * @return array<int, mixed>
+     * @return array<string, null|object>
      * @throws ContainerException
      */
     private function resolveDependencies(array $parameters): array
@@ -91,42 +95,26 @@ final class Autowire
             // catching NotFoundException — exceptions for control flow are a
             // measurable bottleneck on the autowire hot path.
             if ($type instanceof ReflectionUnionType) {
-                $resolved = false;
+                $candidate = $this->registeredCandidate($type);
 
-                foreach ($type->getTypes() as $unionType) {
-                    if (!$unionType instanceof ReflectionNamedType || $unionType->isBuiltin()) {
-                        continue;
-                    }
-
-                    $candidate = $unionType->getName();
-                    if (!$this->container->has($candidate)) {
-                        continue;
-                    }
-
-                    $dependencies[] = $this->container->get(id: $candidate);
-                    $resolved = true;
-                    break;
+                if (null !== $candidate) {
+                    $dependencies[$parameter->getName()] = $this->resolveObject($candidate);
+                    continue;
                 }
 
-                if (!$resolved) {
-                    if ($parameter->isDefaultValueAvailable()) {
-                        $dependencies[] = $parameter->getDefaultValue();
-                        continue;
-                    }
-
-                    throw new ContainerException(sprintf(
-                        'Parameter "%s" with union type could not be resolved: no candidate type is registered or instantiable.',
-                        $parameter->getName(),
-                    ));
+                if ($parameter->isDefaultValueAvailable()) {
+                    continue;
                 }
 
-                continue;
+                throw new ContainerException(sprintf(
+                    'Parameter "%s" with union type could not be resolved: no candidate type is registered or instantiable.',
+                    $parameter->getName(),
+                ));
             }
 
-            // Case 1: No type or primitive (builtin) type — use default value if available
+            // Case 1: No type or primitive (builtin) type — PHP applies the default if there is one
             if (!$type instanceof ReflectionNamedType || $type->isBuiltin()) {
                 if ($parameter->isDefaultValueAvailable()) {
-                    $dependencies[] = $parameter->getDefaultValue();
                     continue;
                 }
 
@@ -139,12 +127,12 @@ final class Autowire
             $name = $type->getName();
 
             if ($this->container->has($name)) {
-                $dependencies[] = $this->container->get(id: $name);
+                $dependencies[$parameter->getName()] = $this->resolveObject($name);
                 continue;
             }
 
             if ($parameter->allowsNull()) {
-                $dependencies[] = null;
+                $dependencies[$parameter->getName()] = null;
                 continue;
             }
 
@@ -156,5 +144,44 @@ final class Autowire
         }
 
         return $dependencies;
+    }
+
+    /**
+     * The first class or interface of a union the container can resolve, or null.
+     */
+    private function registeredCandidate(ReflectionUnionType $type): ?string
+    {
+        foreach ($type->getTypes() as $unionType) {
+            if (!$unionType instanceof ReflectionNamedType || $unionType->isBuiltin()) {
+                continue;
+            }
+
+            $candidate = $unionType->getName();
+            if ($this->container->has($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolves a class-typed dependency; an entry that is not an object can never fill such a parameter.
+     *
+     * @throws ContainerException
+     */
+    private function resolveObject(string $id): object
+    {
+        $dependency = $this->container->get(id: $id);
+
+        if (!is_object($dependency)) {
+            throw new ContainerException(sprintf(
+                'Dependency "%s" resolved to a %s, not an object.',
+                $id,
+                get_debug_type($dependency),
+            ));
+        }
+
+        return $dependency;
     }
 }
