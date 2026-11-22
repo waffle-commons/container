@@ -15,6 +15,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 
 ### Fixed
 - `Container::reset()` carries `#[\Override]`, and a reflection test holds every container class to it (M-kernel-01).
+- `Container::CORE_SERVICES` is a typed `array` constant (M-kernel-02).
 
 ### Changed
 - CI: TruffleHog v3.100.0 (pinned with its `version:` input), igor-php 0.11.0 (pinned for every step of the igor job), Composer 2.11.2 and the Codecov CLI v11.3.2, each a fixed release.

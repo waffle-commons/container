@@ -32,7 +32,7 @@ final class Container implements ContainerInterface
     private bool $locked = false;
 
     /** @var array<string, true> Core service identifiers that must never be overridden */
-    private const CORE_SERVICES = [
+    private const array CORE_SERVICES = [
         \Psr\Container\ContainerInterface::class => true,
     ];
 
