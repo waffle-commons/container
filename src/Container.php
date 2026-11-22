@@ -213,6 +213,7 @@ final class Container implements ContainerInterface
      *
      * @throws Throwable The first exception a service's `reset()` threw.
      */
+    #[\Override]
     public function reset(): void
     {
         $failure = null;
