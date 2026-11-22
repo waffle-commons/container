@@ -12,6 +12,7 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - S-B1-07 (LOW, queue).
 - S-B1-08 (LOW, queue).
 - S-W1-02 (MEDIUM, container).
+- S-A03-04 (LOW, container).
 
 ### Fixed
 - `Container::reset()` carries `#[\Override]`, and a reflection test holds every container class to it (M-kernel-01).
