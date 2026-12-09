@@ -166,22 +166,12 @@ final class Autowire
     }
 
     /**
-     * Resolves a class-typed dependency; an entry that is not an object can never fill such a parameter.
+     * Resolves a class-typed dependency: the container's get() refuses an entry that is not an object.
      *
      * @throws ContainerException
      */
     private function resolveObject(string $id): object
     {
-        $dependency = $this->container->get(id: $id);
-
-        if (!is_object($dependency)) {
-            throw new ContainerException(sprintf(
-                'Dependency "%s" resolved to a %s, not an object.',
-                $id,
-                get_debug_type($dependency),
-            ));
-        }
-
-        return $dependency;
+        return $this->container->get(id: $id);
     }
 }

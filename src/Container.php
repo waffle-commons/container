@@ -10,16 +10,19 @@ use Throwable;
 use Waffle\Commons\Container\Compliance\ComplianceScanner;
 use Waffle\Commons\Container\Exception\ContainerException;
 use Waffle\Commons\Container\Exception\NotFoundException;
-use Waffle\Commons\Contracts\Container\ContainerInterface;
+use Waffle\Commons\Contracts\Container\CompilableContainerInterface;
+use Waffle\Commons\Contracts\Container\Exception\ContainerExceptionInterface;
+use Waffle\Commons\Contracts\Container\Exception\NotFoundExceptionInterface;
+use Waffle\Commons\Contracts\Container\LockableContainerInterface;
 use Waffle\Commons\Contracts\Service\ResettableInterface;
 
-final class Container implements ContainerInterface
+final class Container implements LockableContainerInterface, CompilableContainerInterface
 {
     /** @var array<string, null|object|string> Cached instances of services */
     #[WorkerSafe(reason: 'worker-lifetime memoization of DI singletons; frozen by lock() before any request')]
     private array $instances = [];
 
-    /** @var array<string, string|Closure|object|callable> Definitions of services */
+    /** @var array<string, object|string> Definitions of services: a class name, a Closure factory or an instance */
     #[WorkerSafe(reason: 'boot-time service registration; frozen by lock() before any request')]
     private array $definitions = [];
 
@@ -37,7 +40,8 @@ final class Container implements ContainerInterface
     ];
 
     /**
-     * @param array<string, string|Closure|object|callable> $definitions Pre-loaded service definitions.
+     * @param array<string, object|string> $definitions Pre-loaded service definitions: a class name, a Closure
+     *        factory or an instance, by id.
      * @param bool $strictComplianceScan DIAG-02: when true, {@see self::lock()} runs the boot-time
      *        state-reset compliance scan (dev mode only). Defaults to false ⇒ zero cost in production.
      */
@@ -51,13 +55,16 @@ final class Container implements ContainerInterface
     /**
      * Finds an entry of the container by its identifier and returns it.
      *
+     * An entry is always an object: a factory or a definition that yields anything else (a string, null) is
+     * refused, every time it is asked for. memoise() still hands such a result back to a compiled container.
+     *
      * @param string $id Identifier of the entry to look for.
-     * @return mixed Entry.
-     * @throws ContainerException Error while retrieving the entry.
-     * @throws NotFoundException  No entry was found for this identifier.
+     * @throws NotFoundExceptionInterface  No entry was found for this identifier.
+     * @throws ContainerExceptionInterface The entry could not be built (a circular dependency included), or it
+     *                                     is not an object.
      */
     #[\Override]
-    public function get(string $id): mixed
+    public function get(string $id): object
     {
         // Return the memoised instance first — a cache hit is the hot path and
         // must short-circuit before any resolution work.
@@ -68,11 +75,20 @@ final class Container implements ContainerInterface
         // that flag stayed `true` for the life of the worker and made every later
         // *uncached* get() return `$this->instances[$id]` (i.e. null) instead of
         // building the service — a cross-request contamination bug.
-        if (array_key_exists($id, $this->instances)) {
-            return $this->instances[$id];
+        $instance = array_key_exists($id, $this->instances)
+            ? $this->instances[$id]
+            : $this->memoise($id, fn(): object|string|null => $this->build($id));
+
+        if (!is_object($instance)) {
+            throw new ContainerException(sprintf(
+                'Entry "%s" resolved to %s, not an object: a factory must return an object (rebuild a container '
+                . 'compiled by an earlier release with container:compile).',
+                $id,
+                get_debug_type($instance),
+            ));
         }
 
-        return $this->memoise($id, fn(): object|string|null => $this->build($id));
+        return $instance;
     }
 
     /**
@@ -134,11 +150,12 @@ final class Container implements ContainerInterface
      * Registers a service or a factory in the container.
      *
      * @param string $id The service identifier (usually FQCN).
-     * @param string|callable|object $concrete The concrete implementation or factory.
+     * @param object|class-string $concrete A class name to autowire, a Closure factory (it receives this
+     *        container) or an instance.
      * @throws ContainerException If the container is locked or if attempting to override a core service.
      */
     #[\Override]
-    public function set(string $id, object|callable|string $concrete): void
+    public function set(string $id, object|string $concrete): void
     {
         if ($this->locked) {
             throw new ContainerException(sprintf('Cannot register service "%s": container is locked after boot.', $id));
@@ -163,10 +180,17 @@ final class Container implements ContainerInterface
 
     /**
      * Locks the container to prevent further service registration.
-     * Call this after the boot sequence is complete.
+     * Call this after the boot sequence is complete. A second call leaves it locked; reset() never unlocks it.
+     *
+     * @throws ContainerException When the dev-mode compliance scan (DIAG-02) finds a leaking shared service.
      */
+    #[\Override]
     public function lock(): void
     {
+        if ($this->locked) {
+            return;
+        }
+
         // DIAG-02 (dev only): fail the boot if a shared service would leak mutable
         // state across worker requests. Runs once, here, after all wiring.
         if ($this->strictComplianceScan) {
@@ -174,6 +198,27 @@ final class Container implements ContainerInterface
         }
 
         $this->locked = true;
+    }
+
+    /**
+     * The registered ids whose definition is a class name, mapped to that class name: what the AOT compiler
+     * (container:compile) wires. Closure factories and instances are left out. Reading has no side effect.
+     *
+     * @return array<string, string>
+     */
+    #[\Override]
+    public function classDefinitions(): array
+    {
+        $classes = [];
+        foreach ($this->definitions as $id => $definition) {
+            if (!is_string($definition)) {
+                continue;
+            }
+
+            $classes[$id] = $definition;
+        }
+
+        return $classes;
     }
 
     /**
@@ -197,7 +242,7 @@ final class Container implements ContainerInterface
         }
 
         // Handle class strings (Autowiring)
-        if (is_string($concrete) && class_exists($concrete)) {
+        if (class_exists($concrete)) {
             return new Autowire(container: $this)->load(class: $concrete);
         }
 

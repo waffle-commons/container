@@ -191,6 +191,7 @@ class ContainerFunctionalTest extends TestCase
 
         $service = $container->get(ServiceWithBuiltinDefault::class);
 
+        static::assertInstanceOf(ServiceWithBuiltinDefault::class, $service);
         static::assertIsArray($service->config);
         static::assertEmpty($service->config);
     }

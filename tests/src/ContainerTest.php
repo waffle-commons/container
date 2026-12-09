@@ -79,6 +79,7 @@ class ContainerTest extends TestCase
         // Teste la branche "isDefaultValueAvailable" de resolveDependencies
         $instance = $this->container->get(ServiceWithDefaultParam::class);
 
+        static::assertInstanceOf(ServiceWithDefaultParam::class, $instance);
         static::assertSame(42, $instance->value);
     }
 
@@ -89,6 +90,7 @@ class ContainerTest extends TestCase
         // Mais comme le paramètre est nullable, le conteneur doit injecter null.
         $instance = $this->container->get(ServiceWithNullableParam::class);
 
+        static::assertInstanceOf(ServiceWithNullableParam::class, $instance);
         static::assertNull($instance->container);
     }
 
@@ -100,6 +102,7 @@ class ContainerTest extends TestCase
         // Injects null.
         $instance = $this->container->get(ServiceWithNullableParamNoDefault::class);
 
+        static::assertInstanceOf(ServiceWithNullableParamNoDefault::class, $instance);
         static::assertNull($instance->dependency);
     }
 

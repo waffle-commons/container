@@ -21,6 +21,8 @@ Released in lockstep with the Waffle Commons umbrella tag.
 - Autowiring passes constructor arguments by name and leaves defaulted parameters to PHP, so no `mixed` value travels through it; a non-object entry for a class-typed parameter now throws `ContainerException` instead of a `TypeError` (M-kernel-03, container part).
 
 ### Changed
+- **The 0.1.0-beta8 container contract (FRZ-01).** `Container::get()` returns `object`, as `ContainerInterface::get()` now declares, and refuses a factory or definition that yields anything else (a string, `null`) with a `ContainerException`, every time it is asked for; `memoise()` still hands such a result back to a compiled container (D-074). Rebuild a container compiled by 0.1.0-beta7 (`container:compile`).
+- `Container` implements `LockableContainerInterface` and `CompilableContainerInterface` directly (D-076, D-077): `lock()` is idempotent and `reset()` never unlocks it, and the new `classDefinitions()` returns the class-name definitions, by id, for the AOT compiler. `set()` takes `object|string`, a class name to autowire, a Closure factory or an instance (`@param object|class-string`, D-075).
 - CI: TruffleHog v3.100.1 (pinned with its `version:` input), igor-php 0.11.0 (pinned for every step of the igor job), Composer 2.11.2 and the Codecov CLI v11.3.2, each a fixed release.
 - Development dependencies: PHPUnit 12.5.45, psalm 6.21.4, igor-php `^0.11.0` and mago `^1.61`. `phpunit.xml` drops `cacheResult`, the PHPUnit 12.5 default.
 - `igor.json`: `Psr\` is back among the safe namespaces, which igor's own defaults include.
