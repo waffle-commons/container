@@ -16,6 +16,8 @@ use WaffleTests\Commons\Container\Helper\ServiceWithoutDependencies;
 /**
  * `memoise()` is the memo `get()` and a compiled container (AOT) share: an id
  * resolved through either path is one instance, which `reset()` covers.
+ *
+ * @deprecated since 0.1.0-beta8: tests the deprecated memoise(); removed with it in 1.0.0-RC1
  */
 final class ContainerMemoiseTest extends TestCase
 {

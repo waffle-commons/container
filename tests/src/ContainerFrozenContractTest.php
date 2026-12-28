@@ -76,6 +76,7 @@ final class ContainerFrozenContractTest extends TestCase
         static::assertSame(1, $builds);
     }
 
+    /** @deprecated since 0.1.0-beta8: tests a deprecated method; removed with it in 1.0.0-RC1 */
     public function testMemoiseStillHandsBackANonObjectResult(): void
     {
         $container = new Container();
@@ -84,6 +85,7 @@ final class ContainerFrozenContractTest extends TestCase
         static::assertSame('compiled', $container->memoise('entry', static fn(): string => 'compiled'));
     }
 
+    /** @deprecated since 0.1.0-beta8: tests a deprecated method; removed with it in 1.0.0-RC1 */
     public function testClassDefinitionsListOnlyTheClassNameDefinitions(): void
     {
         $instance = new stdClass();
@@ -100,6 +102,7 @@ final class ContainerFrozenContractTest extends TestCase
         );
     }
 
+    /** @deprecated since 0.1.0-beta8: tests a deprecated method; removed with it in 1.0.0-RC1 */
     public function testClassDefinitionsHaveNoSideEffectAndStayReadableAfterLock(): void
     {
         $container = new Container(['by-class' => ServiceWithoutDependencies::class]);

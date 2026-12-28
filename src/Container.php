@@ -77,12 +77,11 @@ final class Container implements LockableContainerInterface, CompilableContainer
         // building the service — a cross-request contamination bug.
         $instance = array_key_exists($id, $this->instances)
             ? $this->instances[$id]
-            : $this->memoise($id, fn(): object|string|null => $this->build($id));
+            : $this->hold($id, fn(): object|string|null => $this->build($id));
 
         if (!is_object($instance)) {
             throw new ContainerException(sprintf(
-                'Entry "%s" resolved to %s, not an object: a factory must return an object (rebuild a container '
-                . 'compiled by an earlier release with container:compile).',
+                'Entry "%s" resolved to %s, not an object: a factory must return an object.',
                 $id,
                 get_debug_type($instance),
             ));
@@ -95,12 +94,12 @@ final class Container implements LockableContainerInterface, CompilableContainer
      * Returns the instance this container holds for `$id`, building it with `$build`
      * and memoising it the first time.
      *
-     * `get()` builds through it, and so does a compiled container (AOT, RFC-019) for
-     * the ids it wires without reflection: whichever path resolves an id first, every
-     * later resolution returns that instance, and this container's `reset()` is the
-     * only cascade over it. It memoises an instance, never a definition, so it stays
-     * open after `lock()`, but only for an id the container can resolve: it never
-     * adds one.
+     * A compiled container (AOT, RFC-019) builds through it the ids it wires without
+     * reflection: whichever path resolves an id first, every later resolution returns
+     * that instance, and this container's `reset()` is the only cascade over it.
+     *
+     * @deprecated since 0.1.0-beta8: only the compiled container calls it, which is retired (RFC-019); removed in
+     *             1.0.0-RC1. An application calls get()
      *
      * @param Closure(): (object|string|null) $build Builds the instance; called at most once per id.
      * @throws NotFoundException  When the container cannot resolve `$id` (`has()` is false).
@@ -108,14 +107,25 @@ final class Container implements LockableContainerInterface, CompilableContainer
      */
     public function memoise(string $id, Closure $build): object|string|null
     {
-        if (array_key_exists($id, $this->instances)) {
-            return $this->instances[$id];
-        }
+        return array_key_exists($id, $this->instances) ? $this->instances[$id] : $this->hold($id, $build);
+    }
 
+    /**
+     * Builds the instance of an id the container does not hold yet, and keeps it.
+     *
+     * It keeps an instance, never a definition, so it stays open after `lock()`, but
+     * only for an id the container can resolve: it never adds one.
+     *
+     * @param Closure(): (object|string|null) $build Builds the instance; called at most once per id.
+     * @throws NotFoundException  When the container cannot resolve `$id` (`has()` is false).
+     * @throws ContainerException When `$id` is already being resolved further up the stack.
+     */
+    private function hold(string $id, Closure $build): object|string|null
+    {
         // Beta-1 hardening (audit: "Eliminate Exceptions for Control Flow"):
         // fail fast on unknown identifiers so callers can use `has()` as a
         // cheap precondition instead of catching NotFoundException downstream.
-        // Checked here, not in get(), so memoise() cannot add an id after lock().
+        // Checked here, so no caller can add an id after lock().
         if (!$this->has($id)) {
             throw new NotFoundException("Service or class \"{$id}\" not found.");
         }
@@ -203,6 +213,9 @@ final class Container implements LockableContainerInterface, CompilableContainer
     /**
      * The registered ids whose definition is a class name, mapped to that class name: what the AOT compiler
      * (container:compile) wires. Closure factories and instances are left out. Reading has no side effect.
+     *
+     * @deprecated since 0.1.0-beta8: read by the AOT compiler only, and the compiled container is retired (RFC-019);
+     *             removed in 1.0.0-RC1
      *
      * @return array<string, string>
      */
