@@ -6,19 +6,23 @@ namespace Waffle\Commons\Container;
 
 use Closure;
 use IgorPhp\IgorBundle\Attribute\WorkerSafe;
+use Throwable;
 use Waffle\Commons\Container\Compliance\ComplianceScanner;
 use Waffle\Commons\Container\Exception\ContainerException;
 use Waffle\Commons\Container\Exception\NotFoundException;
-use Waffle\Commons\Contracts\Container\ContainerInterface;
+use Waffle\Commons\Contracts\Container\CompilableContainerInterface;
+use Waffle\Commons\Contracts\Container\Exception\ContainerExceptionInterface;
+use Waffle\Commons\Contracts\Container\Exception\NotFoundExceptionInterface;
+use Waffle\Commons\Contracts\Container\LockableContainerInterface;
 use Waffle\Commons\Contracts\Service\ResettableInterface;
 
-final class Container implements ContainerInterface
+final class Container implements LockableContainerInterface, CompilableContainerInterface
 {
     /** @var array<string, null|object|string> Cached instances of services */
     #[WorkerSafe(reason: 'worker-lifetime memoization of DI singletons; frozen by lock() before any request')]
     private array $instances = [];
 
-    /** @var array<string, string|Closure|object|callable> Definitions of services */
+    /** @var array<string, object|string> Definitions of services: a class name, a Closure factory or an instance */
     #[WorkerSafe(reason: 'boot-time service registration; frozen by lock() before any request')]
     private array $definitions = [];
 
@@ -31,12 +35,13 @@ final class Container implements ContainerInterface
     private bool $locked = false;
 
     /** @var array<string, true> Core service identifiers that must never be overridden */
-    private const CORE_SERVICES = [
+    private const array CORE_SERVICES = [
         \Psr\Container\ContainerInterface::class => true,
     ];
 
     /**
-     * @param array<string, string|Closure|object|callable> $definitions Pre-loaded service definitions.
+     * @param array<string, object|string> $definitions Pre-loaded service definitions: a class name, a Closure
+     *        factory or an instance, by id.
      * @param bool $strictComplianceScan DIAG-02: when true, {@see self::lock()} runs the boot-time
      *        state-reset compliance scan (dev mode only). Defaults to false ⇒ zero cost in production.
      */
@@ -50,13 +55,16 @@ final class Container implements ContainerInterface
     /**
      * Finds an entry of the container by its identifier and returns it.
      *
+     * An entry is always an object: a factory or a definition that yields anything else (a string, null) is
+     * refused, every time it is asked for. memoise() still hands such a result back to a compiled container.
+     *
      * @param string $id Identifier of the entry to look for.
-     * @return mixed Entry.
-     * @throws ContainerException Error while retrieving the entry.
-     * @throws NotFoundException  No entry was found for this identifier.
+     * @throws NotFoundExceptionInterface  No entry was found for this identifier.
+     * @throws ContainerExceptionInterface The entry could not be built (a circular dependency included), or it
+     *                                     is not an object.
      */
     #[\Override]
-    public function get(string $id): mixed
+    public function get(string $id): object
     {
         // Return the memoised instance first — a cache hit is the hot path and
         // must short-circuit before any resolution work.
@@ -67,23 +75,31 @@ final class Container implements ContainerInterface
         // that flag stayed `true` for the life of the worker and made every later
         // *uncached* get() return `$this->instances[$id]` (i.e. null) instead of
         // building the service — a cross-request contamination bug.
-        if (array_key_exists($id, $this->instances)) {
-            return $this->instances[$id];
+        $instance = array_key_exists($id, $this->instances)
+            ? $this->instances[$id]
+            : $this->hold($id, fn(): object|string|null => $this->build($id));
+
+        if (!is_object($instance)) {
+            throw new ContainerException(sprintf(
+                'Entry "%s" resolved to %s, not an object: a factory must return an object.',
+                $id,
+                get_debug_type($instance),
+            ));
         }
 
-        return $this->memoise($id, fn(): object|string|null => $this->build($id));
+        return $instance;
     }
 
     /**
      * Returns the instance this container holds for `$id`, building it with `$build`
      * and memoising it the first time.
      *
-     * `get()` builds through it, and so does a compiled container (AOT, RFC-019) for
-     * the ids it wires without reflection: whichever path resolves an id first, every
-     * later resolution returns that instance, and this container's `reset()` is the
-     * only cascade over it. It memoises an instance, never a definition, so it stays
-     * open after `lock()`, but only for an id the container can resolve: it never
-     * adds one.
+     * A compiled container (AOT, RFC-019) builds through it the ids it wires without
+     * reflection: whichever path resolves an id first, every later resolution returns
+     * that instance, and this container's `reset()` is the only cascade over it.
+     *
+     * @deprecated since 0.1.0-beta8: only the compiled container calls it, which is retired (RFC-019); removed in
+     *             1.0.0-RC1. An application calls get()
      *
      * @param Closure(): (object|string|null) $build Builds the instance; called at most once per id.
      * @throws NotFoundException  When the container cannot resolve `$id` (`has()` is false).
@@ -91,14 +107,25 @@ final class Container implements ContainerInterface
      */
     public function memoise(string $id, Closure $build): object|string|null
     {
-        if (array_key_exists($id, $this->instances)) {
-            return $this->instances[$id];
-        }
+        return array_key_exists($id, $this->instances) ? $this->instances[$id] : $this->hold($id, $build);
+    }
 
+    /**
+     * Builds the instance of an id the container does not hold yet, and keeps it.
+     *
+     * It keeps an instance, never a definition, so it stays open after `lock()`, but
+     * only for an id the container can resolve: it never adds one.
+     *
+     * @param Closure(): (object|string|null) $build Builds the instance; called at most once per id.
+     * @throws NotFoundException  When the container cannot resolve `$id` (`has()` is false).
+     * @throws ContainerException When `$id` is already being resolved further up the stack.
+     */
+    private function hold(string $id, Closure $build): object|string|null
+    {
         // Beta-1 hardening (audit: "Eliminate Exceptions for Control Flow"):
         // fail fast on unknown identifiers so callers can use `has()` as a
         // cheap precondition instead of catching NotFoundException downstream.
-        // Checked here, not in get(), so memoise() cannot add an id after lock().
+        // Checked here, so no caller can add an id after lock().
         if (!$this->has($id)) {
             throw new NotFoundException("Service or class \"{$id}\" not found.");
         }
@@ -133,11 +160,12 @@ final class Container implements ContainerInterface
      * Registers a service or a factory in the container.
      *
      * @param string $id The service identifier (usually FQCN).
-     * @param string|callable|object $concrete The concrete implementation or factory.
+     * @param object|class-string $concrete A class name to autowire, a Closure factory (it receives this
+     *        container) or an instance.
      * @throws ContainerException If the container is locked or if attempting to override a core service.
      */
     #[\Override]
-    public function set(string $id, object|callable|string $concrete): void
+    public function set(string $id, object|string $concrete): void
     {
         if ($this->locked) {
             throw new ContainerException(sprintf('Cannot register service "%s": container is locked after boot.', $id));
@@ -162,10 +190,17 @@ final class Container implements ContainerInterface
 
     /**
      * Locks the container to prevent further service registration.
-     * Call this after the boot sequence is complete.
+     * Call this after the boot sequence is complete. A second call leaves it locked; reset() never unlocks it.
+     *
+     * @throws ContainerException When the dev-mode compliance scan (DIAG-02) finds a leaking shared service.
      */
+    #[\Override]
     public function lock(): void
     {
+        if ($this->locked) {
+            return;
+        }
+
         // DIAG-02 (dev only): fail the boot if a shared service would leak mutable
         // state across worker requests. Runs once, here, after all wiring.
         if ($this->strictComplianceScan) {
@@ -173,6 +208,30 @@ final class Container implements ContainerInterface
         }
 
         $this->locked = true;
+    }
+
+    /**
+     * The registered ids whose definition is a class name, mapped to that class name: what the AOT compiler
+     * (container:compile) wires. Closure factories and instances are left out. Reading has no side effect.
+     *
+     * @deprecated since 0.1.0-beta8: read by the AOT compiler only, and the compiled container is retired (RFC-019);
+     *             removed in 1.0.0-RC1
+     *
+     * @return array<string, string>
+     */
+    #[\Override]
+    public function classDefinitions(): array
+    {
+        $classes = [];
+        foreach ($this->definitions as $id => $definition) {
+            if (!is_string($definition)) {
+                continue;
+            }
+
+            $classes[$id] = $definition;
+        }
+
+        return $classes;
     }
 
     /**
@@ -196,7 +255,7 @@ final class Container implements ContainerInterface
         }
 
         // Handle class strings (Autowiring)
-        if (is_string($concrete) && class_exists($concrete)) {
+        if (class_exists($concrete)) {
             return new Autowire(container: $this)->load(class: $concrete);
         }
 
@@ -206,15 +265,31 @@ final class Container implements ContainerInterface
     /**
      * Clean all stateful services
      * This method is called by the Kernel at the end of each worker loop
+     *
+     * Each service is reset in isolation: a throwing `reset()` never skips the services after it (they would keep
+     * their request state on a resident worker). The first failure is rethrown once every service has been reset.
+     *
+     * @throws Throwable The first exception a service's `reset()` threw.
      */
+    #[\Override]
     public function reset(): void
     {
+        $failure = null;
+
         foreach ($this->instances as $_ => $service) {
             if (!$service instanceof ResettableInterface) {
                 continue;
             }
 
-            $service->reset();
+            try {
+                $service->reset();
+            } catch (Throwable $exception) {
+                $failure ??= $exception;
+            }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
         }
     }
 }
